@@ -10,7 +10,7 @@ Experimental neural frame generation for Pinyon Shift, targeting Intel AI Boost 
 - Experimental desktop-region capture with a separate preview window, bounded capture queue, dropped-frame handling and latency reporting.
 - Original non-neural blend benchmark retained as a device sanity check.
 
-This is **not** integrated into the Pinyon Shift renderer or a game swapchain. The live preview uses CPU staging and does not guarantee display refresh synchronization, input responsiveness, 2x live FPS, or zero-copy. It must not overlap the capture area. It is not a fullscreen game overlay. RIFE compilation and performance on the 225U NPU have not been verified.
+This is **not** integrated into the Pinyon Shift renderer or a game swapchain. The live preview uses CPU staging and does not guarantee display refresh synchronization, input responsiveness, 2x live FPS, or zero-copy. It must not overlap the capture area. It is not a fullscreen game overlay.
 
 ## First test on Windows
 
@@ -29,6 +29,26 @@ Already cloned? Run git pull first. The default test is genuine RIFE interpolati
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\run-nfg.ps1 -Width 1280 -Height 720 -Iterations 30
 ```
+
+On the tested Intel AI Boost system with OpenVINO 2026.5.1, full-frame RIFE compiled at 640x360. At 1280x720 the NPU compiler reported insufficient on-chip memory for GridSample. To benchmark a 720p output on that NPU, run overlapping 640x384 crops at native pixel scale:
+
+```powershell
+& .\run-nfg.ps1 -Width 1280 -Height 720 -TileSize 640,384 -Report results/720p-npu-tiled/nfg.json
+```
+
+Tiled mode stitches the crop interiors and reports summed tile inference time and total frame processing time. Motion crossing crop boundaries can produce seams. Full-frame 720p can be tested separately with `-Device CPU`.
+
+### Experimental low-latency 720p mode
+
+Run from PowerShell in the project directory:
+
+```powershell
+& .\run-nfg.ps1 -Width 1280 -Height 720 -MotionSize 128,64 -Iterations 100 -Report results/coarse-fast/nfg.json
+```
+
+This uses the forward branch of the first RIFE 4.9 block with the verified weights. It skips the reverse pass and all refinement stages. The NPU predicts motion and a mask from reduced inputs. OpenCV on the CPU upsamples these fields, warps the original frames and blends them at 720p. Motion dimensions must be positive multiples of 64. Use this option alone, without tiling or custom weights.
+
+Pipeline timing includes preprocessing, inference and host synthesis. It excludes compilation, capture and presentation. The benchmark repeats one synthetic pair. The fast mode showed ghosting on the 128-pixel square movement, with midpoint error close to simple averaging.
 
 ### Real video frame generation
 

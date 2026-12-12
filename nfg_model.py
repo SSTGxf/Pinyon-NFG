@@ -55,7 +55,8 @@ class Rife:
         self.compile_ms = (time.perf_counter()-t)*1000
         self.req = self.compiled.create_infer_request()
         self.device = device
-        print("Compiled in", round(self.compile_ms), "ms; execution devices:", self.compiled.get_property("EXECUTION_DEVICES"), flush=True)
+        self.execution_devices = self.compiled.get_property("EXECUTION_DEVICES")
+        print("Compiled in", round(self.compile_ms), "ms; execution devices:", self.execution_devices, flush=True)
 
     def prepare(self, rgb):
         if rgb.shape != (self.height,self.width,3) or rgb.dtype != np.uint8:
@@ -74,3 +75,47 @@ class Rife:
             raise RuntimeError(f"Invalid model output {y.shape}")
         rgb = np.ascontiguousarray(np.rint(np.clip(y[0,:,:self.height,:self.width].transpose(1,2,0),0,1)*255).astype(np.uint8))
         return rgb, infer_ms, (time.perf_counter()-start)*1000
+
+
+def tile_spans(length, tile_size, overlap):
+    if tile_size >= length:
+        return [(0, length, 0, length)]
+    step = tile_size - overlap
+    last = length - tile_size
+    count = (last + step - 1) // step
+    starts = [last * index // count for index in range(count + 1)]
+    seams = [0, *((a + tile_size + b) // 2 for a, b in zip(starts, starts[1:])), length]
+    return [(start, start + tile_size, left, right)
+            for start, left, right in zip(starts, seams, seams[1:])]
+
+
+class TiledRife:
+    """Interpolate overlapping crops at native pixel scale and keep their interiors."""
+
+    def __init__(self, device, width, height, model, tile_size):
+        tile_width, tile_height = tile_size
+        if min(width, height) < 32 or min(tile_size) < 64:
+            raise ValueError("Frame dimensions must be at least 32 and tile dimensions at least 64")
+        self.width, self.height = width, height
+        self.tile_size = min(width, tile_width), min(height, tile_height)
+        self.columns = tile_spans(width, self.tile_size[0], overlap=32)
+        self.rows = tile_spans(height, self.tile_size[1], overlap=32)
+        self.engine = Rife(device, *self.tile_size, model=model)
+        self.device = self.engine.device
+        self.execution_devices = self.engine.execution_devices
+        self.compile_ms = self.engine.compile_ms
+        self.w, self.h = self.engine.w, self.engine.h
+
+    def interpolate(self, a, b):
+        start = time.perf_counter()
+        shape = (self.height, self.width, 3)
+        if any(frame.shape != shape or frame.dtype != np.uint8 for frame in (a, b)):
+            raise ValueError("Expected HWC RGB uint8 at configured resolution")
+        output = np.empty(shape, dtype=np.uint8)
+        inference_ms = 0
+        for y0, y1, top, bottom in self.rows:
+            for x0, x1, left, right in self.columns:
+                crop, elapsed, _ = self.engine.interpolate(a[y0:y1, x0:x1], b[y0:y1, x0:x1])
+                inference_ms += elapsed
+                output[top:bottom, left:right] = crop[top-y0:bottom-y0, left-x0:right-x0]
+        return output, inference_ms, (time.perf_counter() - start) * 1000

@@ -5,7 +5,7 @@ import time
 from pathlib import Path
 from collections import deque
 import numpy as np
-from nfg_model import Rife
+from nfg_model import Rife, TiledRife
 
 def summary(samples):
     if not samples:
@@ -16,8 +16,17 @@ def save_report(args, engine, mode, infer, total, **extra):
     path=Path(args.report)
     path.parent.mkdir(parents=True,exist_ok=True)
     report=dict(mode=mode,device=engine.device,resolution=[engine.width,engine.height],
-        padded_resolution=[engine.w,engine.h],compile_ms=engine.compile_ms,
+        compile_ms=engine.compile_ms,
+        execution_devices=engine.execution_devices,
         neural_frames=len(infer),inference_ms=summary(infer),pipeline_ms=summary(total),**extra)
+    if args.motion_size:
+        report.update(model="rife49_single_pass_block0", motion_resolution=args.motion_size,
+                      warp_backend="OpenCV CPU", p95_below_15ms=bool(np.percentile(total,95)<15) if total else None)
+    elif isinstance(engine, TiledRife):
+        report.update(tile_resolution=engine.tile_size, padded_tile_resolution=[engine.w,engine.h],
+                      tiles_per_frame=len(engine.rows) * len(engine.columns))
+    else:
+        report['padded_resolution'] = [engine.w,engine.h]
     path.write_text(json.dumps(report,indent=2),encoding="utf-8")
     print(json.dumps(report,indent=2),flush=True)
 
@@ -156,6 +165,9 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--device",default="NPU",choices=["NPU","CPU","GPU"])
     p.add_argument("--width",type=int,default=640);p.add_argument("--height",type=int,default=360)
+    p.add_argument("--tile-size", nargs=2, type=int, metavar=("WIDTH", "HEIGHT"))
+    p.add_argument("--motion-size", nargs=2, type=int, metavar=("WIDTH", "HEIGHT"),
+                   help="Single-stage RIFE with host warping, dimensions in multiples of 64")
     p.add_argument("--model",type=Path);p.add_argument("--report",default="results/nfg.json")
     sub=p.add_subparsers(dest="mode",required=True)
     b=sub.add_parser("benchmark");b.add_argument("--iterations",type=int,default=30);b.add_argument("--warmup",type=int,default=3);b.add_argument("--frames",nargs=2)
@@ -164,7 +176,15 @@ def main():
     args=p.parse_args()
     if args.mode=="benchmark" and (args.iterations<1 or args.warmup<0):p.error("Invalid iteration counts")
     if args.mode=="live" and not 1<=args.fps<=120:p.error("Capture FPS must be 1 to 120")
-    engine=Rife(args.device,args.width,args.height,args.model)
+    if args.motion_size:
+        if args.tile_size or args.model:
+            p.error("--motion-size requires the bundled RIFE architecture without tiling")
+        from coarse_rife import CoarseRife
+        engine = CoarseRife(args.device, args.width, args.height, args.motion_size)
+    elif args.tile_size:
+        engine = TiledRife(args.device, args.width, args.height, args.model, args.tile_size)
+    else:
+        engine=Rife(args.device,args.width,args.height,args.model)
     {"benchmark":benchmark,"video":video,"live":live}[args.mode](args,engine,cv)
 
 if __name__=="__main__":

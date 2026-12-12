@@ -5,7 +5,10 @@ param(
     [int]$Iterations = 30,
     [string]$InputVideo = '', [string]$OutputVideo = 'results/nfg-2x.mp4',
     [int[]]$Region, [int[]]$Preview,
-    [int]$Fps = 30
+    [int]$Fps = 30,
+    [int[]]$TileSize,
+    [int[]]$MotionSize,
+    [string]$Report = 'results/nfg.json'
 )
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
@@ -16,7 +19,16 @@ if (!(Test-Path '.venv\Scripts\python.exe')) {
 $python = '.\.venv\Scripts\python.exe'
 & $python -m pip install -r requirements-nfg.txt
 if ($LASTEXITCODE -ne 0) { throw 'Dependency installation failed.' }
-$argv2 = @('nfg.py','--device',$Device,'--width',"$Width",'--height',"$Height",$Mode)
+$argv2 = @('nfg.py','--device',$Device,'--width',"$Width",'--height',"$Height",'--report',$Report)
+if ($TileSize) {
+    if ($TileSize.Count -ne 2) { throw 'Supply -TileSize width,height.' }
+    $argv2 += @('--tile-size',"$($TileSize[0])","$($TileSize[1])")
+}
+if ($MotionSize) {
+    if ($MotionSize.Count -ne 2) { throw 'Supply -MotionSize width,height.' }
+    $argv2 += @('--motion-size',"$($MotionSize[0])","$($MotionSize[1])")
+}
+$argv2 += $Mode
 switch ($Mode) {
     'benchmark' { $argv2 += @('--iterations',"$Iterations") }
     'video' {
